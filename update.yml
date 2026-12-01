@@ -1,0 +1,79 @@
+name: Update predictions
+
+on:
+  schedule:
+    - cron: "0 3,9,15,21 * * *"   # 4 times a day (UTC)
+  workflow_dispatch:               # lets you run it by hand from the Actions tab
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install libraries
+        run: pip install numpy scipy pandas
+
+      - name: Restore data from the previous run
+        uses: actions/cache@v4
+        with:
+          path: football_data
+          key: football-data-${{ github.run_id }}
+          restore-keys: football-data-
+
+      - name: Download / refresh base match data
+        run: python football_model.py fetch
+
+      - name: Pull the latest results
+        run: python football_model.py update
+        continue-on-error: true
+
+      - name: Fixtures and results for every competition (Saudi league, UEFA cups)
+        run: python football_model.py espn
+        continue-on-error: true
+
+      - name: Refresh xG, lineups, corners and cards
+        run: python football_model.py enrich
+        continue-on-error: true
+
+      - name: Re-test the model (first run, then every Monday)
+        run: |
+          if [ ! -f football_data/backtest_v2.pkl ] || [ "$(date -u +%u)" = "1" ]; then
+            python football_model.py backtest
+          fi
+
+      - name: Build the page
+        run: |
+          mkdir -p public
+          python football_model.py site --out public/index.html --days 10
+          rm -f public/index.json
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
