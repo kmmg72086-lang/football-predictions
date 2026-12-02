@@ -473,6 +473,20 @@ DIV_TO_LEAGUE = {"E0": "EPL", "E1": "Championship", "SP1": "LaLiga", "SP2": "LaL
 LEAGUE_TO_DIV = {v: k for k, v in DIV_TO_LEAGUE.items()}
 
 
+def count_summary(pmf):
+    """Most likely integer count, its probability and the central 80% range of a discrete distribution."""
+    pmf = np.asarray(pmf, dtype=float)
+    pmf = pmf / pmf.sum()
+    c = np.cumsum(pmf)
+    return {"mode": int(pmf.argmax()), "p_mode": round(float(pmf.max()), 3),
+            "lo": int(np.searchsorted(c, 0.10)), "hi": int(np.searchsorted(c, 0.90))}
+
+
+def poisson_pmf(mean, n=25):
+    j = np.arange(n + 1)
+    return np.exp(j * np.log(max(mean, 1e-9)) - mean - gammaln(j + 1))
+
+
 class CountModel:
     def __init__(self, halflife_days=365.0, reg=40.0, max_years=4.0):
         self.halflife, self.reg, self.max_years = halflife_days, reg, max_years
@@ -545,11 +559,18 @@ class CountModel:
         pm = np.exp(gammaln(j + r) - gammaln(r) - gammaln(j + 1) + r * np.log(p) + j * np.log1p(-p))
         return float(1.0 - pm.sum())
 
+    def nb_pmf(self, mean, n=60):
+        k = self.k
+        r, p = k, k / (k + mean)
+        j = np.arange(n + 1)
+        return np.exp(gammaln(j + r) - gammaln(r) - gammaln(j + 1) + r * np.log(p) + j * np.log1p(-p))
+
     def predict(self, home, away, lines):
         lam, nu = self.rates(home, away)
         tot = lam + nu
         return {"home": round(lam, 2), "away": round(nu, 2), "total": round(tot, 2),
-                "over": {str(l): round(self.total_over(tot, l), 3) for l in lines}}
+                "over": {str(l): round(self.total_over(tot, l), 3) for l in lines},
+                "point": count_summary(self.nb_pmf(tot))}
 
 
 def poisson_matrix(lam, nu, max_goals=10):
@@ -879,7 +900,7 @@ def load_injuries(data_dir, max_age_days=3):
 
 # ============================================================ prediction log
 LOG_COLS = ["key", "date", "league", "home", "away", "p_home", "p_draw", "p_away", "pick", "conf",
-            "m_home", "m_draw", "m_away", "logged", "result"]
+            "m_home", "m_draw", "m_away", "logged", "result", "g_mode", "g_lo", "g_hi", "g_actual"]
 
 
 def log_path(data_dir):
@@ -916,20 +937,22 @@ def update_log(path, rows, matches, today):
         new.append({"key": f'{r["league"]}|{r["home"]}|{r["away"]}|{r["date"]}', "date": r["date"], "league": r["league"],
                     "home": r["home"], "away": r["away"], "p_home": r["p"][0], "p_draw": r["p"][1], "p_away": r["p"][2],
                     "pick": r["pick"], "conf": r["conf"], "m_home": mk[0], "m_draw": mk[1], "m_away": mk[2],
-                    "logged": str(today.date()), "result": np.nan})
+                    "logged": str(today.date()), "result": np.nan,
+                    "g_mode": r["goals"]["point"]["mode"], "g_lo": r["goals"]["point"]["lo"], "g_hi": r["goals"]["point"]["hi"], "g_actual": np.nan})
     if new:
         log = pd.concat([log, pd.DataFrame(new)], ignore_index=True)
     if len(log):
         res = {}
         lo = pd.to_datetime(log["date"]).min() - pd.Timedelta(days=4)
         for r in matches[matches.date >= lo].itertuples():
-            res.setdefault((r.league, r.home, r.away), []).append((r.date, 0 if r.hg > r.ag else 1 if r.hg == r.ag else 2))
+            res.setdefault((r.league, r.home, r.away), []).append((r.date, 0 if r.hg > r.ag else 1 if r.hg == r.ag else 2, int(r.hg + r.ag)))
         for i in log.index[log["result"].isna()]:
             r = log.loc[i]
             d = pd.Timestamp(r["date"])
-            for md, out in res.get((r["league"], r["home"], r["away"]), []):
+            for md, out, tot in res.get((r["league"], r["home"], r["away"]), []):
                 if -1 <= (md - d).days <= 3:
                     log.at[i, "result"] = out
+                    log.at[i, "g_actual"] = tot
                     break
     log.to_csv(path, index=False)
     return log
@@ -962,6 +985,11 @@ def log_stats(log, group_of, thr):
                          "market_hit": round(float((pm.argmax(1) == y).mean()), 4),
                          "model_ll": round(float(-np.log(np.maximum(pp[idx, y], 1e-9)).mean()), 4),
                          "market_ll": round(float(-np.log(np.maximum(pm[idx, y], 1e-9)).mean()), 4)}
+    gg = sc.dropna(subset=["g_mode", "g_actual"])
+    if len(gg):
+        out["goals"] = {"n": int(len(gg)), "exact": round(float((gg["g_mode"] == gg["g_actual"]).mean()), 4),
+                        "in_range": round(float(((gg["g_actual"] >= gg["g_lo"]) & (gg["g_actual"] <= gg["g_hi"])).mean()), 4),
+                        "mae": round(float((gg["g_mode"] - gg["g_actual"]).abs().mean()), 3)}
     rec = sc.sort_values("date", ascending=False).head(12)
     out["recent"] = [{"date": str(r.date), "league": r.league, "home": r.home, "away": r.away, "pick": int(r.pick),
                       "result": int(r.result), "conf": round(float(r.conf), 3)} for r in rec.itertuples()]
@@ -1374,6 +1402,10 @@ class Engine:
             gs = {"btts": s["btts"], "over_1.5": s["over_1.5"], "over_2.5": s["over_2.5"], "over_3.5": s["over_3.5"]}
             goals = {"h": s["xg_home"], "a": s["xg_away"]}
         goals.update({"total": goals["h"] + goals["a"], **gs})
+        goals["point"] = count_summary(poisson_pmf(goals["total"]))
+        sm = poisson_matrix(goals["h"], goals["a"])
+        i, j = np.unravel_index(sm.argmax(), sm.shape)
+        goals["score"] = [int(i), int(j), round(float(sm.max()), 3)]
         out = {"p": p, "pick": int(p.argmax()), "conf": float(p.max()), "goals": goals, "corners": None, "yellow": None}
         if not cup:
             for stat, lines in (("corners", CORNER_LINES), ("yellow", YELLOW_LINES)):
@@ -1568,6 +1600,7 @@ h2{font-size:1rem;color:var(--muted);margin:22px 0 8px;font-weight:600}
 .ex div{display:grid;grid-template-columns:7.2rem 1fr;gap:8px;align-items:baseline}
 .ex .k{color:var(--muted)}
 .ex bdi{white-space:nowrap}
+.ex .note{display:block;font-size:.76rem;margin-bottom:6px}
 .ex .na{color:var(--muted);font-style:italic}
 .tag.no{background:var(--warnbg);color:var(--warn)}
 .gtab{width:100%;border-collapse:collapse;margin-top:6px;font-size:.86rem}
@@ -1666,8 +1699,16 @@ function card(f, showDate) {
     ${f.mk ? `<div class="mk">السوق (أسعار المراهنات بعد شيل الهامش): صاحب الأرض ${L(pct(f.mk[0]) + '%')} · تعادل ${L(pct(f.mk[1]) + '%')} · الضيف ${L(pct(f.mk[2]) + '%')}</div>` : ''}
     ${f.abs ? ['h', 'a'].filter(k => f.abs[k].length).map(k => `<div class="abs">غايبين من <bdi>${esc(k === 'h' ? f.home : f.away)}</bdi> — <bdi dir="ltr">${f.abs[k].map(esc).join(', ')}</bdi></div>`).join('') : ''}
     <div class="pick"><span>الأرجح: <b><bdi>${esc(pickLabel(f))}</bdi></b> ${L(pct(f.conf) + '%')}</span><button class="share" data-share="${esc(f.home + ' ضد ' + f.away + ': ' + pickLabel(f) + ' ' + pct(f.conf) + '%')}">نسخ</button>${strong ? (tested(f) ? '<span class="tag">ثقة عالية</span>' : '<span class="tag no">ثقة عالية (بس النسبة التاريخية للمسابقة دي أقل من 75% أو مش مختبرة)</span>') : ''}</div>
-    <div class="ex">${extras(f)}</div>
+    <div class="ex">${keyNumbers(f)}${extras(f)}</div>
   </article>`;
+}
+
+function keyNumbers(f) {
+  const G = f.goals.point, rg = (p) => p.lo === p.hi ? L(p.lo) : L(p.lo + '-' + p.hi);
+  const cell = (name, p, unit) => `<div><span class="k">${name}</span><span><b>${L(p.mode)}</b> ${unit} <span class="k">(احتمال الرقم ده بالظبط ${L(pct(p.p_mode) + '%')} · المدى المرجّح ${rg(p)})</span></span></div>`;
+  return `<div><span class="k">النتيجة الأرجح</span><span><b>${L(f.goals.score[0] + ' - ' + f.goals.score[1])}</b> <span class="k">(احتمالها ${L(pct(f.goals.score[2]) + '%')})</span></span></div>` +
+    cell('الأهداف', G, 'هدف') + (f.corners ? cell('الركنيات', f.corners.point, 'ركنية') : '') + (f.yellow ? cell('الإنذارات', f.yellow.point, 'إنذار') : '') +
+    '<div class="k note">الرقم الأرجح هو الأكتر احتمالًا، مش مضمون. المدى هو اللي النتيجة بتقع فيه في حوالي 80 إلى 85% من الحالات (حسب الاختبار).</div>';
 }
 
 function recordHtml() {
@@ -1682,6 +1723,7 @@ function recordHtml() {
   h += '<table class="gtab"><tr><th>المسابقات</th><th>صح</th><th>ماتشات</th><th>ثقة عالية</th></tr>' +
     Object.entries(R.groups || {}).map(([g, v]) => `<tr><td>${esc(names[g] || g)}</td><td>${L((v.hit * 100).toFixed(1) + '%')}</td><td>${L(v.n)}</td><td>${v.n_hi ? L(v.n_hi) + ' ماتش، ' + L((v.hit_hi * 100).toFixed(0) + '%') + ' صح' : '-'}</td></tr>`).join('') + '</table>';
   if (R.market) h += `<div>مقارنة بالسوق على ${L(R.market.n)} ماتش: النموذج ${L((R.market.model_hit * 100).toFixed(1) + '%')} صح، السوق ${L((R.market.market_hit * 100).toFixed(1) + '%')} صح. الخطأ اللوغاريتمي (الأقل أحسن): النموذج ${L(R.market.model_ll)} والسوق ${L(R.market.market_ll)}.</div>`;
+  if (R.goals) h += `<div>إجمالي الأهداف على ${L(R.goals.n)} ماتش: الرقم الأرجح طلع صح بالظبط في ${L((R.goals.exact * 100).toFixed(0) + '%')}، والمدى المرجّح غطّى ${L((R.goals.in_range * 100).toFixed(0) + '%')}، ومتوسط الغلط ${L(R.goals.mae)} هدف.</div>`;
   h += '</div>';
   if (R.recent && R.recent.length) h += '<h2>آخر الماتشات المصحّحة</h2>' + R.recent.map(r => {
     const lab = x => x === 0 ? 'فوز ' + r.home : x === 2 ? 'فوز ' + r.away : 'تعادل';
@@ -1854,7 +1896,7 @@ def cmd_site(a):
                "p": [round(float(x), 4) for x in o["p"]], "pick": o["pick"], "conf": round(o["conf"], 4),
                "goals": {"h": round(g["h"], 2), "a": round(g["a"], 2), "total": round(g["total"], 2),
                          "o15": round(g["over_1.5"], 3), "o25": round(g["over_2.5"], 3), "o35": round(g["over_3.5"], 3),
-                         "btts": round(g["btts"], 3)},
+                         "btts": round(g["btts"], 3), "point": g["point"], "score": g["score"]},
                "corners": o["corners"], "yellow": o["yellow"]}
         mk = _market_for(odds, r.league, r.home, r.away, r.date)
         if mk:
