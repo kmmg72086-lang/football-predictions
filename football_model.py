@@ -9,6 +9,7 @@ Usage:
     python football_model.py fetch            # base data (git)
     python football_model.py update           # latest results + corners/cards (football-data.co.uk)
     python football_model.py espn             # fixtures + results for ALL competitions, incl. Saudi league and the cups
+    python football_model.py injuries         # Premier League injuries/suspensions (FPL feed)
     python football_model.py enrich           # xG + lineups (Premier League) and corner/card history
     python football_model.py backtest         # honest test on matches the model had not seen
     python football_model.py site             # writes predictions.html: all matches + a high-confidence tab
@@ -632,7 +633,15 @@ ESPN_SLUGS = {
     "SuperLig": "tur.1", "PrimeiraLiga": "por.1", "Eredivisie": "ned.1", "SaudiPL": "ksa.1",
     "UCL": "uefa.champions", "UEL": "uefa.europa", "UECL": "uefa.europa.conf",
 }
-ESPN_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard?dates={a}-{b}&limit=500"
+ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard"
+# Request shapes tried in order until one is accepted (ESPN answers 400 to shapes it does not like); the working one is remembered.
+ESPN_SHAPES = [
+    ("?dates={a}-{b}&limit=500", 30),
+    ("?dates={a}-{b}", 30),
+    ("?dates={a}-{b}", 7),
+    ("?dates={a}", 1),
+]
+_ESPN_SHAPE = [0]
 NOT_90MIN = ("PEN", "AET", "EXTRA", "SHOOTOUT")
 
 
@@ -658,6 +667,60 @@ def parse_espn_events(payload, league):
     return res, fix
 
 
+def _dec(v):
+    """American moneyline (-150, +250, 'EVEN') or decimal odds -> decimal odds, else None."""
+    try:
+        if isinstance(v, str):
+            t = v.strip().upper()
+            if t in ("EVEN", "EV", "PK"):
+                return 2.0
+            v = t.replace("+", "")
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    if abs(v) >= 100:
+        return 1 + v / 100 if v > 0 else 1 + 100 / abs(v)
+    return v if 1.0 < v < 100 else None
+
+
+def parse_espn_odds(payload, league):
+    """-> list of (date, home, away, p_home, p_draw, p_away): bookmaker prices with the margin removed (upcoming only)."""
+    out = []
+    for ev in payload.get("events", []) or []:
+        try:
+            comp = ev["competitions"][0]
+            cs = {c["homeAway"]: c for c in comp["competitors"]}
+            st = (ev.get("status") or comp.get("status") or {}).get("type", {})
+            od = (comp.get("odds") or [None])[0]
+            if st.get("state") != "pre" or not od:
+                continue
+            h = a = d = None
+            if od.get("homeTeamOdds"):
+                h, a = od["homeTeamOdds"].get("moneyLine"), (od.get("awayTeamOdds") or {}).get("moneyLine")
+                d = (od.get("drawOdds") or {}).get("moneyLine")
+            ml = od.get("moneyline") or {}
+            if h is None and ml:
+                def side(k):
+                    x = ml.get(k) or {}
+                    for t in ("close", "current", "open"):
+                        v = (x.get(t) or {}).get("odds")
+                        if v is not None:
+                            return v
+                    return None
+                h, d, a = side("home"), side("draw"), side("away")
+            dec = [_dec(x) for x in (h, d, a)]
+            if None in dec:
+                continue
+            inv = np.array([1 / x for x in dec])
+            p = inv / inv.sum()
+            when = pd.Timestamp(ev["date"]).tz_convert("UTC").tz_localize(None).normalize()
+            out.append((when, cs["home"]["team"]["displayName"], cs["away"]["team"]["displayName"],
+                        float(p[0]), float(p[1]), float(p[2])))
+        except (KeyError, IndexError, ValueError, TypeError):
+            continue
+    return out
+
+
 def _get_json(url, tries=2):
     import urllib.request
     last = None
@@ -671,18 +734,39 @@ def _get_json(url, tries=2):
     raise last
 
 
-def fetch_competition(slug, league, start, end, step_days=30):
-    res, fix = [], []
-    cur = pd.Timestamp(start)
-    end = pd.Timestamp(end)
+def _window(slug, a, b):
+    """All events between a and b (inclusive). Falls back through ESPN_SHAPES when the feed answers 400."""
+    last = None
+    for k in range(_ESPN_SHAPE[0], len(ESPN_SHAPES)):
+        query, step = ESPN_SHAPES[k]
+        try:
+            events, cur = [], a
+            while cur <= b:
+                nxt = min(cur + pd.Timedelta(days=step - 1), b)
+                url = ESPN_BASE.format(slug=slug) + query.format(a=cur.strftime("%Y%m%d"), b=nxt.strftime("%Y%m%d"))
+                events += (_get_json(url, tries=1).get("events") or [])
+                cur = nxt + pd.Timedelta(days=1)
+            _ESPN_SHAPE[0] = k
+            return events
+        except Exception as e:
+            last = e
+            if "400" not in str(e) and "404" not in str(e):
+                raise
+    raise last
+
+
+def fetch_competition(slug, league, start, end, step_days=60):
+    res, fix, odds = [], [], []
+    cur, end = pd.Timestamp(start), pd.Timestamp(end)
     while cur <= end:
         nxt = min(cur + pd.Timedelta(days=step_days), end)
-        data = _get_json(ESPN_URL.format(slug=slug, a=cur.strftime("%Y%m%d"), b=nxt.strftime("%Y%m%d")))
-        r, f = parse_espn_events(data, league)
+        payload = {"events": _window(slug, cur, nxt)}
+        r, f = parse_espn_events(payload, league)
         res += r
         fix += f
+        odds += parse_espn_odds(payload, league)
         cur = nxt + pd.Timedelta(days=1)
-    return res, fix
+    return res, fix, odds
 
 
 def canon_names(df, league, matches, known_all):
@@ -705,7 +789,7 @@ def canon_names(df, league, matches, known_all):
 def cmd_espn_fetch(data_dir, matches, back_days=45, ahead_days=35, saudi_from="2023-08-01"):
     today = pd.Timestamp.today().normalize()
     known_all = set(matches.home) | set(matches.away)
-    resf, fixf, report = [], [], []
+    resf, fixf, oddf, report = [], [], [], []
     old_path = os.path.join(data_dir, "espn_results.csv")
     old = pd.read_csv(old_path, parse_dates=["date"]) if os.path.exists(old_path) else pd.DataFrame()
     failed_in_a_row = 0
@@ -718,7 +802,7 @@ def cmd_espn_fetch(data_dir, matches, back_days=45, ahead_days=35, saudi_from="2
         if lg == "SaudiPL" and not have_hist:
             start = pd.Timestamp(saudi_from)          # one-off history to rate the teams
         try:
-            r, f = fetch_competition(slug, lg, start, today + pd.Timedelta(days=ahead_days))
+            r, f, o = fetch_competition(slug, lg, start, today + pd.Timedelta(days=ahead_days))
         except Exception as e:
             report.append((lg, "FAILED", f"{type(e).__name__}: {e}"))
             failed_in_a_row += 1
@@ -727,9 +811,12 @@ def cmd_espn_fetch(data_dir, matches, back_days=45, ahead_days=35, saudi_from="2
         rd = canon_names(pd.DataFrame(r, columns=["date", "home", "away", "hg", "ag"]), lg, matches, known_all)
         fd = canon_names(pd.DataFrame(f, columns=["date", "home", "away"]), lg, matches, known_all)
         rd["league"], fd["league"] = lg, lg
+        od = canon_names(pd.DataFrame(o, columns=["date", "home", "away", "ph", "pd", "pa"]), lg, matches, known_all)
+        od["league"] = lg
         resf.append(rd)
         fixf.append(fd)
-        report.append((lg, "ok", f"{len(rd)} results, {len(fd)} fixtures"))
+        oddf.append(od)
+        report.append((lg, "ok", f"{len(rd)} results, {len(fd)} fixtures, {len(od)} with market prices"))
     if not resf:
         return report
     new = pd.concat(resf, ignore_index=True)
@@ -739,7 +826,146 @@ def cmd_espn_fetch(data_dir, matches, back_days=45, ahead_days=35, saudi_from="2
     new.to_csv(old_path, index=False)
     pd.concat(fixf, ignore_index=True).drop_duplicates(["league", "home", "away", "date"]).to_csv(
         os.path.join(data_dir, "espn_fixtures.csv"), index=False)
+    pd.concat(oddf, ignore_index=True).drop_duplicates(["league", "home", "away", "date"]).to_csv(
+        os.path.join(data_dir, "espn_odds.csv"), index=False)
     return report
+
+
+# ============================================================ injuries (FPL)
+FPL_URL = "https://fantasy.premierleague.com/api/bootstrap-static/"
+
+
+def fetch_injuries(data_dir, matches):
+    data = _get_json(FPL_URL, tries=2)
+    teams = {t["id"]: t["name"] for t in data["teams"]}
+    known = set(matches[matches.league == "EPL"].home) | set(matches[matches.league == "EPL"].away)
+    names = map_team_names(set(teams.values()), known, {**FD_ALIASES, "Man Utd": "Manchester United",
+                                                       "Nott'm Forest": "Nottingham Forest"}, clean_name)
+    top = {}
+    for e in data["elements"]:
+        top[e["team"]] = max(top.get(e["team"], 0), e.get("minutes") or 0)
+    rows = []
+    for e in data["elements"]:
+        status, chance = e.get("status"), e.get("chance_of_playing_next_round")
+        if status not in ("i", "s", "d"):          # a = available; n/u = not with the club
+            continue
+        if status == "d" and (chance is None or chance >= 75):
+            continue
+        out_prob = 1.0 if status in ("i", "s") and (chance is None or chance == 0) else 1.0 - (chance or 0) / 100.0
+        share = (e.get("minutes") or 0) / max(1, top.get(e["team"], 1))
+        w = 1.0 if share >= 0.5 else 0.5 if share >= 0.25 else 0.0
+        if w == 0 or out_prob <= 0:
+            continue
+        rows.append({"team": names.get(teams[e["team"]], teams[e["team"]]), "player": e["web_name"],
+                     "weight": round(w * out_prob, 2), "status": status, "news": (e.get("news") or "")[:80]})
+    df = pd.DataFrame(rows, columns=["team", "player", "weight", "status", "news"])
+    df.to_csv(os.path.join(data_dir, "injuries_epl.csv"), index=False)
+    return df
+
+
+def load_injuries(data_dir, max_age_days=3):
+    """-> ({team: summed weight}, {team: ['Saka', ...] regulars first}); empty if the file is missing or stale."""
+    p = os.path.join(data_dir, "injuries_epl.csv")
+    if not os.path.exists(p) or time.time() - os.path.getmtime(p) > max_age_days * 86400:
+        return {}, {}
+    d = pd.read_csv(p)
+    w, who = {}, {}
+    for r in d.sort_values("weight", ascending=False).itertuples():
+        w[r.team] = w.get(r.team, 0.0) + float(r.weight)
+        if r.weight >= 0.5:
+            who.setdefault(r.team, []).append(str(r.player))
+    return w, who
+
+
+# ============================================================ prediction log
+LOG_COLS = ["key", "date", "league", "home", "away", "p_home", "p_draw", "p_away", "pick", "conf",
+            "m_home", "m_draw", "m_away", "logged", "result"]
+
+
+def log_path(data_dir):
+    return os.path.join(data_dir, "predictions_log.csv")
+
+
+def load_log(path):
+    if os.path.exists(path):
+        try:
+            d = pd.read_csv(path)
+            for c in LOG_COLS:
+                if c not in d.columns:
+                    d[c] = np.nan
+            return d[LOG_COLS]
+        except Exception:
+            pass
+    return pd.DataFrame(columns=LOG_COLS)
+
+
+def update_log(path, rows, matches, today):
+    """Add today's/upcoming predictions that are not logged yet, then score every logged match that now has a result."""
+    log = load_log(path)
+    seen = {}
+    for r in log.itertuples():
+        seen.setdefault((r.league, r.home, r.away), []).append(pd.Timestamp(r.date))
+    new = []
+    for r in rows:
+        d = pd.Timestamp(r["date"])
+        if d < today:
+            continue
+        if any(abs((d - x).days) <= 3 for x in seen.get((r["league"], r["home"], r["away"]), [])):
+            continue
+        mk = r.get("mk") or [np.nan] * 3
+        new.append({"key": f'{r["league"]}|{r["home"]}|{r["away"]}|{r["date"]}', "date": r["date"], "league": r["league"],
+                    "home": r["home"], "away": r["away"], "p_home": r["p"][0], "p_draw": r["p"][1], "p_away": r["p"][2],
+                    "pick": r["pick"], "conf": r["conf"], "m_home": mk[0], "m_draw": mk[1], "m_away": mk[2],
+                    "logged": str(today.date()), "result": np.nan})
+    if new:
+        log = pd.concat([log, pd.DataFrame(new)], ignore_index=True)
+    if len(log):
+        res = {}
+        lo = pd.to_datetime(log["date"]).min() - pd.Timedelta(days=4)
+        for r in matches[matches.date >= lo].itertuples():
+            res.setdefault((r.league, r.home, r.away), []).append((r.date, 0 if r.hg > r.ag else 1 if r.hg == r.ag else 2))
+        for i in log.index[log["result"].isna()]:
+            r = log.loc[i]
+            d = pd.Timestamp(r["date"])
+            for md, out in res.get((r["league"], r["home"], r["away"]), []):
+                if -1 <= (md - d).days <= 3:
+                    log.at[i, "result"] = out
+                    break
+    log.to_csv(path, index=False)
+    return log
+
+
+def log_stats(log, group_of, thr):
+    """Live record from the log: overall, confident picks, per group, vs the market, and the latest scored matches."""
+    sc = log[log["result"].notna()].copy()
+    out = {"logged": int(len(log)), "scored": int(len(sc)), "pending": int(len(log) - len(sc)),
+           "since": str(log["date"].min()) if len(log) else None}
+    if not len(sc):
+        return out
+    sc["ok"] = (sc["pick"] == sc["result"]).astype(float)
+    sc["grp"] = sc["league"].map(group_of).fillna("other")
+    out["hit"] = round(float(sc["ok"].mean()), 4)
+    hi = sc[sc["conf"] >= thr]
+    out["hi"] = {"n": int(len(hi)), "hit": round(float(hi["ok"].mean()), 4) if len(hi) else None}
+    out["groups"] = {g: {"n": int(len(d)), "hit": round(float(d["ok"].mean()), 4),
+                         "n_hi": int((d["conf"] >= thr).sum()),
+                         "hit_hi": round(float(d[d["conf"] >= thr]["ok"].mean()), 4) if (d["conf"] >= thr).any() else None}
+                     for g, d in sc.groupby("grp")}
+    mk = sc.dropna(subset=["m_home"])
+    if len(mk):
+        pm = mk[["m_home", "m_draw", "m_away"]].values.astype(float)
+        pp = mk[["p_home", "p_draw", "p_away"]].values.astype(float)
+        y = mk["result"].astype(int).values
+        idx = np.arange(len(y))
+        out["market"] = {"n": int(len(mk)),
+                         "model_hit": round(float((pp.argmax(1) == y).mean()), 4),
+                         "market_hit": round(float((pm.argmax(1) == y).mean()), 4),
+                         "model_ll": round(float(-np.log(np.maximum(pp[idx, y], 1e-9)).mean()), 4),
+                         "market_ll": round(float(-np.log(np.maximum(pm[idx, y], 1e-9)).mean()), 4)}
+    rec = sc.sort_values("date", ascending=False).head(12)
+    out["recent"] = [{"date": str(r.date), "league": r.league, "home": r.home, "away": r.away, "pick": int(r.pick),
+                      "result": int(r.result), "conf": round(float(r.conf), 3)} for r in rec.itertuples()]
+    return out
 
 
 # ============================================================ xG + lineup enrichment
@@ -1310,6 +1536,7 @@ HTML_TEMPLATE = r'''<!doctype html>
 :root{--bg:#f4f6f9;--card:#ffffff;--ink:#131923;--muted:#566173;--line:#dfe4ec;--home:#1f5fd0;--draw:#8d97a8;--away:#d4561f;--ok:#14733f;--okbg:#e3f4ea;--warn:#8a5a00;--warnbg:#fff3d6;--chip:#eaeef5;--accent:#131923}
 @media (prefers-color-scheme:dark){:root{--bg:#0e1218;--card:#161b24;--ink:#e9edf3;--muted:#9ba6b6;--line:#262e3b;--home:#6ea4ff;--draw:#7a8496;--away:#ff9362;--ok:#58cc8c;--okbg:#14301f;--warn:#e8bd5a;--warnbg:#33290f;--chip:#212937;--accent:#e9edf3}}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,"Segoe UI",Tahoma,Arial,sans-serif;line-height:1.5}
 .wrap{max-width:860px;margin:0 auto;padding:20px 16px 48px}
 h1{font-size:1.5rem;margin:0 0 2px}
@@ -1347,6 +1574,12 @@ h2{font-size:1rem;color:var(--muted);margin:22px 0 8px;font-weight:600}
 .gtab td,.gtab th{padding:3px 6px;text-align:right;border-bottom:1px solid var(--line)}
 .pick{margin-top:8px;font-size:.92rem;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .tag{background:var(--okbg);color:var(--ok);border-radius:999px;padding:1px 10px;font-size:.78rem;font-weight:700}
+.mk{margin-top:6px;font-size:.8rem;color:var(--muted)}
+.abs{margin-top:4px;font-size:.8rem;color:var(--warn)}
+.share{border:1px solid var(--line);background:var(--chip);border-radius:8px;padding:2px 10px;font-size:.78rem;cursor:pointer;margin-inline-start:auto}
+.rec{display:grid;gap:6px;font-size:.9rem}
+.rec .big{font-size:1.6rem;font-weight:800}
+.ok{color:var(--ok);font-weight:700}.bad{color:var(--away);font-weight:700}
 .empty{text-align:center;color:var(--muted);padding:28px 8px}
 .foot{color:var(--muted);font-size:.8rem;margin-top:26px;border-top:1px solid var(--line);padding-top:12px}
 @media (max-width:480px){.wrap{padding:14px 12px 40px}h1{font-size:1.25rem}}
@@ -1360,11 +1593,14 @@ h2{font-size:1rem;color:var(--muted);margin:22px 0 8px;font-weight:600}
   <div class="tabs" role="group" aria-label="نوع العرض">
     <button class="tab" data-tab="all" aria-pressed="true">كل الماتشات</button>
     <button class="tab" data-tab="high" aria-pressed="false">ثقة عالية فقط</button>
+    <button class="tab" data-tab="rec" aria-pressed="false">سجل التوقعات</button>
   </div>
   <div class="strip" id="stats" hidden></div>
   <div class="row" id="leagues"></div>
   <div class="row">
     <input type="search" id="q" placeholder="ابحث عن فريق" aria-label="ابحث عن فريق">
+    <select id="day" aria-label="الفترة"><option value="ALL">كل الأيام</option><option value="today">النهارده</option><option value="tomorrow">بكرة</option></select>
+    <select id="sort" aria-label="الترتيب"><option value="time">ترتيب بالوقت</option><option value="conf">ترتيب بالثقة</option></select>
     <label id="thrBox" hidden>الحد الأدنى للثقة
       <select id="thr"></select>
     </label>
@@ -1381,7 +1617,8 @@ const L = t => `<bdi dir="ltr">${t}</bdi>`;
 const shortFmt = new Intl.DateTimeFormat('ar-EG-u-nu-latn', {day: 'numeric', month: 'long'});
 const shortDate = d => shortFmt.format(new Date(d + 'T12:00:00'));
 const stampFmt = new Intl.DateTimeFormat('ar-EG-u-nu-latn', {day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit'});
-const state = {tab: 'all', league: 'ALL', q: '', thr: D.threshold};
+const state = {tab: 'all', league: 'ALL', q: '', thr: D.threshold, day: 'ALL', sort: 'time'};
+const isoDay = off => { const d = new Date(); d.setDate(d.getDate() + off); return d.toLocaleDateString('en-CA'); };
 const fmt = new Intl.DateTimeFormat('ar-EG-u-nu-latn', {weekday: 'long', day: 'numeric', month: 'long'});
 const dayLabel = d => fmt.format(new Date(d + 'T12:00:00'));
 const pickLabel = f => f.pick === 0 ? 'فوز ' + f.home : f.pick === 2 ? 'فوز ' + f.away : 'تعادل';
@@ -1390,7 +1627,9 @@ function visible() {
   const q = state.q.trim().toLowerCase();
   let rows = D.fixtures.filter(f =>
     (state.league === 'ALL' || f.league === state.league) &&
-    (!q || (f.home + ' ' + f.away).toLowerCase().includes(q)));
+    (!q || (f.home + ' ' + f.away).toLowerCase().includes(q)) &&
+    (state.day === 'ALL' || f.date === isoDay(state.day === 'today' ? 0 : 1)));
+  if (state.sort === 'conf') rows = rows.slice().sort((a, b) => b.conf - a.conf);
   if (state.tab === 'high') rows = rows.filter(f => f.conf >= state.thr - 1e-9 && tested(f, state.thr)).sort((a, b) => b.conf - a.conf);
   return rows;
 }
@@ -1424,17 +1663,45 @@ function card(f, showDate) {
     <div class="bar" role="img" aria-label="فوز صاحب الأرض ${h}% تعادل ${d}% فوز الضيف ${a}%">
       <i class="h" style="width:${f.p[0] * 100}%"></i><i class="d" style="width:${f.p[1] * 100}%"></i><i class="a" style="width:${f.p[2] * 100}%"></i></div>
     <div class="nums"><span class="n">صاحب الأرض <b dir="ltr">${h}%</b></span><span class="n">تعادل <b dir="ltr">${d}%</b></span><span class="n">الضيف <b dir="ltr">${a}%</b></span></div>
-    <div class="pick"><span>الأرجح: <b><bdi>${esc(pickLabel(f))}</bdi></b> ${L(pct(f.conf) + '%')}</span>${strong ? (tested(f) ? '<span class="tag">ثقة عالية</span>' : '<span class="tag no">ثقة عالية (بس النسبة التاريخية للمسابقة دي أقل من 75% أو مش مختبرة)</span>') : ''}</div>
+    ${f.mk ? `<div class="mk">السوق (أسعار المراهنات بعد شيل الهامش): صاحب الأرض ${L(pct(f.mk[0]) + '%')} · تعادل ${L(pct(f.mk[1]) + '%')} · الضيف ${L(pct(f.mk[2]) + '%')}</div>` : ''}
+    ${f.abs ? ['h', 'a'].filter(k => f.abs[k].length).map(k => `<div class="abs">غايبين من <bdi>${esc(k === 'h' ? f.home : f.away)}</bdi> — <bdi dir="ltr">${f.abs[k].map(esc).join(', ')}</bdi></div>`).join('') : ''}
+    <div class="pick"><span>الأرجح: <b><bdi>${esc(pickLabel(f))}</bdi></b> ${L(pct(f.conf) + '%')}</span><button class="share" data-share="${esc(f.home + ' ضد ' + f.away + ': ' + pickLabel(f) + ' ' + pct(f.conf) + '%')}">نسخ</button>${strong ? (tested(f) ? '<span class="tag">ثقة عالية</span>' : '<span class="tag no">ثقة عالية (بس النسبة التاريخية للمسابقة دي أقل من 75% أو مش مختبرة)</span>') : ''}</div>
     <div class="ex">${extras(f)}</div>
   </article>`;
 }
 
+function recordHtml() {
+  const R = D.record || {};
+  if (!R.logged) return '<div class="empty">السجل لسه فاضي. أول توقعات هتتسجل في التحديث الجاي، وبعد ما الماتشات تتلعب هتظهر هنا نسبة الصح الحقيقية.</div>';
+  const names = {top5: 'الخمس دوريات الكبرى', tier2: 'الدرجة الثانية', other: 'تركيا والبرتغال وهولندا', saudi: 'الدوري السعودي', cups: 'البطولات الأوروبية'};
+  let h = `<div class="strip rec"><div>توقعات اتسجلت <b>قبل</b> الماتشات وتم تصحيحها بعد النتيجة. بدأ السجل ${esc(shortDate(R.since))}.</div>
+    <div>مسجّل: ${L(R.logged)} · اتلعب: ${L(R.scored)} · لسه مستني: ${L(R.pending)}</div>`;
+  if (!R.scored) return h + '<div>مفيش ماتش اتلعب لسه، فمفيش نسبة نعرضها.</div></div>';
+  h += `<div class="big">${L((R.hit * 100).toFixed(1) + '%')}</div><div>نسبة الصح على كل الماتشات المصحّحة (${L(R.scored)} ماتش)${R.scored < 100 ? '. العينة صغيرة لسه، فالنسبة ممكن تتغير كتير' : ''}</div>`;
+  if (R.hi && R.hi.n) h += `<div>الماتشات اللي ثقتها ${L(pct(D.threshold) + '%')} أو أكتر: <b>${L((R.hi.hit * 100).toFixed(1) + '%')}</b> صح من ${L(R.hi.n)} ماتش${R.hi.n < 50 ? ' (عينة صغيرة)' : ''}</div>`;
+  h += '<table class="gtab"><tr><th>المسابقات</th><th>صح</th><th>ماتشات</th><th>ثقة عالية</th></tr>' +
+    Object.entries(R.groups || {}).map(([g, v]) => `<tr><td>${esc(names[g] || g)}</td><td>${L((v.hit * 100).toFixed(1) + '%')}</td><td>${L(v.n)}</td><td>${v.n_hi ? L(v.n_hi) + ' ماتش، ' + L((v.hit_hi * 100).toFixed(0) + '%') + ' صح' : '-'}</td></tr>`).join('') + '</table>';
+  if (R.market) h += `<div>مقارنة بالسوق على ${L(R.market.n)} ماتش: النموذج ${L((R.market.model_hit * 100).toFixed(1) + '%')} صح، السوق ${L((R.market.market_hit * 100).toFixed(1) + '%')} صح. الخطأ اللوغاريتمي (الأقل أحسن): النموذج ${L(R.market.model_ll)} والسوق ${L(R.market.market_ll)}.</div>`;
+  h += '</div>';
+  if (R.recent && R.recent.length) h += '<h2>آخر الماتشات المصحّحة</h2>' + R.recent.map(r => {
+    const lab = x => x === 0 ? 'فوز ' + r.home : x === 2 ? 'فوز ' + r.away : 'تعادل';
+    return `<div class="m"><div class="meta"><span>${esc((D.leagues[r.league] || {}).name || r.league)}</span><span>${esc(shortDate(r.date))}</span></div>
+      <div class="teams"><bdi>${esc(r.home)}</bdi><span class="vs">ضد</span><bdi>${esc(r.away)}</bdi></div>
+      <div class="pick"><span>توقّعنا: <b><bdi>${esc(lab(r.pick))}</bdi></b> ${L(pct(r.conf) + '%')}</span><span>حصل: <bdi>${esc(lab(r.result))}</bdi></span>
+      <span class="${r.pick === r.result ? 'ok' : 'bad'}">${r.pick === r.result ? 'صح' : 'غلط'}</span></div></div>`; }).join('');
+  return h;
+}
+
 function render() {
-  const rows = visible();
+  const isRec = state.tab === 'rec';
+  ['#leagues', '#q', '#day', '#sort'].forEach(s => { $(s).hidden = isRec; });
+  const rows = isRec ? [] : visible();
   let html = '';
-  if (!rows.length) {
+  if (isRec) {
+    html = recordHtml();
+  } else if (!rows.length) {
     html = `<div class="empty">${state.tab === 'high' ? 'مفيش ماتشات توصل لحد الثقة ده في الفترة دي. ده طبيعي، الماتشات دي قليلة.' : 'مفيش ماتشات مطابقة.'}</div>`;
-  } else if (state.tab === 'high') {
+  } else if (state.tab === 'high' || state.sort === 'conf') {
     html = rows.map(f => card(f, true)).join('');
   } else {
     let cur = '';
@@ -1490,6 +1757,13 @@ function init() {
   $('#thr').innerHTML = [0.60, 0.65, 0.70, 0.75, 0.80].map(t => `<option value="${t}"${Math.abs(t - D.threshold) < 1e-9 ? ' selected' : ''}>${pct(t)}%</option>`).join('');
   document.querySelectorAll('.tab').forEach(b => b.onclick = () => { state.tab = b.dataset.tab; render(); });
   $('#leagues').onclick = e => { const b = e.target.closest('.chip'); if (b) { state.league = b.dataset.league; render(); } };
+  $('#day').onchange = e => { state.day = e.target.value; render(); };
+  $('#sort').onchange = e => { state.sort = e.target.value; render(); };
+  $('#list').onclick = e => {
+    const b = e.target.closest('.share'); if (!b) return;
+    const t = b.dataset.share + ' (توقع إحصائي مش ضمان)';
+    try { navigator.clipboard.writeText(t).then(() => { b.textContent = 'اتنسخ'; }, () => { b.textContent = t; }); } catch (err) { b.textContent = t; }
+  };
   $('#q').oninput = e => { state.q = e.target.value; render(); };
   $('#thr').onchange = e => { state.thr = parseFloat(e.target.value); render(); };
   $('#foot').textContent = 'دي تقديرات إحصائية من نموذج مبني على نتايج الماتشات السابقة (فوز/تعادل/خسارة) مع xG وغيابات اللاعبين للدوري الإنجليزي. الأهداف والركنيات والإنذارات تقديرات إحصائية عن متوسطات الفرق، وبتتغير كتير من ماتش للتاني، فاعتبرها مؤشر مش توقع دقيق. مش ضمان، ومش نصيحة مراهنة. راجع أخبار الفريق والتشكيل قبل الماتش.';
@@ -1526,6 +1800,24 @@ def _fixture_pool(matches, fixtures, start, end):
     return fx[ok]
 
 
+def _load_odds(data_dir):
+    p = os.path.join(data_dir, "espn_odds.csv")
+    if not os.path.exists(p):
+        return {}
+    d = pd.read_csv(p, parse_dates=["date"])
+    out = {}
+    for r in d.itertuples():
+        out.setdefault((r.league, r.home, r.away), []).append((r.date, [round(r.ph, 4), round(r.pd, 4), round(r.pa, 4)]))
+    return out
+
+
+def _market_for(odds, league, home, away, date):
+    for d, p in odds.get((league, home, away), []):
+        if abs((d - date).days) <= 2:
+            return p
+    return None
+
+
 def _group_stats(h, thresholds=(0.6, 0.65, 0.7, 0.75, 0.8)):
     groups = {}
     for g, d in h.groupby("grp"):
@@ -1542,6 +1834,10 @@ def cmd_site(a):
     start = pd.Timestamp(a.start).normalize() if a.start else pd.Timestamp.today().normalize()
     end = start + pd.Timedelta(days=a.days)
     fa = load_absences(a.absences, matches, team_league)
+    inj_w, inj_who = load_injuries(a.data)
+    for t, w in inj_w.items():
+        fa[t] = fa.get(t, 0.0) + w
+    odds = _load_odds(a.data)
     eng = Engine(matches, load_stats(a.data))
     fx = _fixture_pool(matches, fixtures, start, end)
     rows, counts = [], {}
@@ -1560,6 +1856,11 @@ def cmd_site(a):
                          "o15": round(g["over_1.5"], 3), "o25": round(g["over_2.5"], 3), "o35": round(g["over_3.5"], 3),
                          "btts": round(g["btts"], 3)},
                "corners": o["corners"], "yellow": o["yellow"]}
+        mk = _market_for(odds, r.league, r.home, r.away, r.date)
+        if mk:
+            row["mk"] = mk
+        if inj_who.get(r.home) or inj_who.get(r.away):
+            row["abs"] = {"h": inj_who.get(r.home, [])[:5], "a": inj_who.get(r.away, [])[:5]}
         rows.append(row)
         counts[r.league] = counts.get(r.league, 0) + 1
     rows.sort(key=lambda x: (x["date"], x["league"], x["home"]))
@@ -1573,14 +1874,21 @@ def cmd_site(a):
     pk = os.path.join(a.data, "backtest_v2.pkl")
     if os.path.exists(pk):
         stats = _group_stats(pd.read_pickle(pk))
+    log = update_log(log_path(a.data), rows, matches, pd.Timestamp(os.environ.get("FM_TODAY") or pd.Timestamp.today().normalize()))
+    record = log_stats(log, {lg: v[2] for lg, v in COMPS.items()}, float(a.threshold))
     payload = {"generated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "from": str(start.date()), "to": str(end.date()),
-               "threshold": float(a.threshold), "leagues": leagues, "stats": stats, "fixtures": rows}
+               "threshold": float(a.threshold), "leagues": leagues, "stats": stats, "record": record,
+               "injuries": bool(inj_who), "market": any("mk" in r for r in rows), "fixtures": rows}
     blob = json.dumps(payload, ensure_ascii=False, default=float).replace("</", "<\\/")
     out = a.out
     with open(out, "w", encoding="utf-8") as fh:
         fh.write(HTML_TEMPLATE.replace("__DATA__", blob))
     with open(os.path.splitext(out)[0] + ".json", "w", encoding="utf-8") as fh:
         json.dump(payload, fh, ensure_ascii=False, indent=1, default=float)
+    try:
+        log.to_csv(os.path.join(os.path.dirname(os.path.abspath(out)), "predictions_log.csv"), index=False)
+    except OSError:
+        pass
     strong = sum(1 for r in rows if r["conf"] >= a.threshold)
     print(f"Wrote {out}: {len(rows)} matches ({strong} at >= {a.threshold*100:.0f}% confidence), {start.date()} .. {end.date()}")
     for lg, l in leagues.items():
@@ -2069,7 +2377,20 @@ def cmd_espn(a):
     if all(s in ("FAILED", "skipped") for _, s, _ in report):
         print("\nNo competition could be downloaded. Check the connection (or that espn.com is reachable); nothing was changed.")
     else:
-        print("Saved espn_results.csv / espn_fixtures.csv - the other commands use them automatically.")
+        print("Saved espn_results.csv / espn_fixtures.csv / espn_odds.csv - the other commands use them automatically.")
+
+
+def cmd_injuries(a):
+    """Premier League injuries/suspensions from the official FPL feed (used automatically by `site`)."""
+    matches, _ = load_data(a.data)
+    try:
+        df = fetch_injuries(a.data, matches)
+    except Exception as e:
+        print(f"Could not download the injury list ({type(e).__name__}: {e}). The site keeps working without it.")
+        return
+    print(f"Saved {len(df)} injured / doubtful regulars to injuries_epl.csv.")
+    for t, g in df.groupby("team"):
+        print(f"  {t}: " + ", ".join(g.sort_values("weight", ascending=False).player.head(5)))
 
 
 def main():
@@ -2081,6 +2402,7 @@ def main():
     sub.add_parser("teams", help="list team names")
     sub.add_parser("backtest", help="walk-forward test on unseen seasons (also saves the data `picks` quotes)")
     sub.add_parser("enrich", help="download xG + lineups (Premier League) and corner/card history (13 leagues)")
+    sub.add_parser("injuries", help="Premier League injuries and suspensions (official FPL feed)")
     sub.add_parser("espn", help="fixtures + results for all competitions incl. the Saudi league and UEFA cups (ESPN feed)")
     w = sub.add_parser("site", help="write predictions.html (all matches + high-confidence tab) from the current data")
     w.add_argument("--days", type=int, default=14, help="look-ahead window in days (default 14)")
@@ -2117,7 +2439,7 @@ def main():
         print("Data up to date.")
     else:
         {"predict": cmd_predict, "picks": cmd_picks, "backtest": cmd_backtest, "teams": cmd_teams,
-         "update": cmd_update, "enrich": cmd_enrich, "site": cmd_site, "espn": cmd_espn}[a.cmd](a)
+         "update": cmd_update, "enrich": cmd_enrich, "site": cmd_site, "espn": cmd_espn, "injuries": cmd_injuries}[a.cmd](a)
 
 
 if __name__ == "__main__":
