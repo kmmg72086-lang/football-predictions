@@ -35,6 +35,15 @@ jobs:
           key: football-data-${{ github.run_id }}
           restore-keys: football-data-
 
+      - name: Restore the prediction log from the site if the cache was lost
+        run: |
+          mkdir -p football_data
+          if [ ! -f football_data/predictions_log.csv ]; then
+            curl -fsSL "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/predictions_log.csv" \
+              -o football_data/predictions_log.csv || rm -f football_data/predictions_log.csv
+          fi
+        continue-on-error: true
+
       - name: Download / refresh base match data
         run: python football_model.py fetch
 
@@ -44,6 +53,10 @@ jobs:
 
       - name: Fixtures and results for every competition (Saudi league, UEFA cups)
         run: python football_model.py espn
+        continue-on-error: true
+
+      - name: Premier League injuries and suspensions (FPL)
+        run: python football_model.py injuries
         continue-on-error: true
 
       - name: Refresh xG, lineups, corners and cards
