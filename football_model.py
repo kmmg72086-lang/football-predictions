@@ -1570,23 +1570,38 @@ HTML_TEMPLATE = r'''<!doctype html>
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,"Segoe UI",Tahoma,Arial,sans-serif;line-height:1.5}
-.wrap{max-width:860px;margin:0 auto;padding:20px 16px 48px}
+.wrap{max-width:1080px;margin:0 auto;padding:18px 16px 48px}
 h1{font-size:1.5rem;margin:0 0 2px}
-.sub{color:var(--muted);font-size:.9rem;margin:0 0 16px}
+.sub{color:var(--muted);font-size:.86rem;margin:0 0 12px}
 .strip{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:12px;font-size:.92rem}
 .strip b{font-weight:700}
 .warn{background:var(--warnbg);color:var(--warn);border-color:transparent}
-.tabs{display:flex;gap:8px;margin:14px 0 10px;flex-wrap:wrap}
+.tabs{display:flex;gap:4px;margin:12px 0 10px;padding:4px;background:var(--chip);border-radius:12px}
 button,select,input{font:inherit;color:inherit}
-.tab{border:1px solid var(--line);background:var(--card);padding:9px 16px;border-radius:999px;cursor:pointer;font-weight:600}
+.tab{flex:1;border:0;background:transparent;padding:9px 8px;border-radius:9px;cursor:pointer;font-weight:600;font-size:.92rem}
 .tab[aria-pressed=true]{background:var(--accent);color:var(--bg);border-color:var(--accent)}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
-.chip{border:1px solid var(--line);background:var(--chip);padding:5px 12px;border-radius:999px;cursor:pointer;font-size:.88rem}
+.lgrow{flex-wrap:nowrap;overflow-x:auto;padding-bottom:6px;scrollbar-width:thin;-webkit-overflow-scrolling:touch}
+.lgrow .chip{flex:0 0 auto;white-space:nowrap}
+.chip{border:1px solid var(--line);background:var(--card);padding:5px 12px;border-radius:999px;cursor:pointer;font-size:.88rem}
 .chip[aria-pressed=true]{border-color:var(--accent);font-weight:700}
 input[type=search],select{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
 input[type=search]{flex:1;min-width:150px}
 h2{font-size:1rem;color:var(--muted);margin:22px 0 8px;font-weight:600}
-.m{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:10px}
+#list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:10px;align-items:start}
+#list>.strip,#list>.empty,#list>h2{grid-column:1/-1}
+#list>h2{margin:14px 0 0}
+.m{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;min-width:0}
+.mh{display:flex;justify-content:space-between;align-items:center;gap:8px;color:var(--muted);font-size:.8rem;margin-bottom:6px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.kc{border:1px solid var(--line);border-radius:999px;padding:2px 10px;font-size:.8rem;background:var(--chip)}
+.kc .k{color:var(--muted)}
+details.dt>summary{cursor:pointer;color:var(--muted);font-size:.84rem;margin-top:10px;padding:6px 0 0;border-top:1px dashed var(--line);list-style:none}
+details.dt>summary::-webkit-details-marker{display:none}
+details.dt>summary::before{content:"+ ";font-weight:700}
+details.dt[open]>summary::before{content:"− "}
+details.warn>summary{cursor:pointer;font-weight:700}
+.wi{margin-top:8px;font-weight:400}
 .meta{display:flex;justify-content:space-between;color:var(--muted);font-size:.8rem;margin-bottom:6px}
 .teams{display:flex;justify-content:space-between;gap:8px;font-weight:700;direction:ltr;margin-bottom:8px}
 .teams .vs{color:var(--muted);font-weight:400;font-size:.85rem}
@@ -1596,7 +1611,7 @@ h2{font-size:1rem;color:var(--muted);margin:22px 0 8px;font-weight:600}
 .nums{display:flex;direction:ltr;justify-content:space-between;font-size:.82rem;color:var(--muted);margin-top:5px}
 .nums b{color:var(--ink)}
 .n{unicode-bidi:isolate;direction:rtl}
-.ex{margin-top:10px;border-top:1px dashed var(--line);padding-top:8px;display:grid;gap:3px;font-size:.84rem}
+.ex{margin-top:8px;padding-top:2px;display:grid;gap:3px;font-size:.84rem}
 .ex div{display:grid;grid-template-columns:7.2rem 1fr;gap:8px;align-items:baseline}
 .ex .k{color:var(--muted)}
 .ex bdi{white-space:nowrap}
@@ -1607,6 +1622,12 @@ h2{font-size:1rem;color:var(--muted);margin:22px 0 8px;font-weight:600}
 .gtab td,.gtab th{padding:3px 6px;text-align:right;border-bottom:1px solid var(--line)}
 .pick{margin-top:8px;font-size:.92rem;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .tag{background:var(--okbg);color:var(--ok);border-radius:999px;padding:1px 10px;font-size:.78rem;font-weight:700}
+.tf{display:flex;direction:ltr;justify-content:space-between;gap:10px;margin:-2px 0 8px;font-size:.76rem;color:var(--muted)}
+.tf>div{display:flex;flex-direction:column;gap:3px;min-width:0}
+.tf>div:last-child{align-items:flex-end}
+.fm{display:flex;gap:3px}
+.fm i{font-style:normal;width:1.35rem;height:1.35rem;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;font-size:.7rem;font-weight:700;color:#fff}
+.fm .W{background:var(--ok)}.fm .D{background:var(--draw)}.fm .L{background:var(--away)}
 .mk{margin-top:6px;font-size:.8rem;color:var(--muted)}
 .abs{margin-top:4px;font-size:.8rem;color:var(--warn)}
 .share{border:1px solid var(--line);background:var(--chip);border-radius:8px;padding:2px 10px;font-size:.78rem;cursor:pointer;margin-inline-start:auto}
@@ -1629,7 +1650,7 @@ h2{font-size:1rem;color:var(--muted);margin:22px 0 8px;font-weight:600}
     <button class="tab" data-tab="rec" aria-pressed="false">سجل التوقعات</button>
   </div>
   <div class="strip" id="stats" hidden></div>
-  <div class="row" id="leagues"></div>
+  <div class="row lgrow" id="leagues"></div>
   <div class="row">
     <input type="search" id="q" placeholder="ابحث عن فريق" aria-label="ابحث عن فريق">
     <select id="day" aria-label="الفترة"><option value="ALL">كل الأيام</option><option value="today">النهارده</option><option value="tomorrow">بكرة</option></select>
@@ -1687,19 +1708,34 @@ function extras(f) {
                 : '<div><span class="k">الإنذارات</span><span class="na">مفيش بيانات للمسابقة دي</span></div>';
   return h;
 }
+const FL = {W: 'ف', D: 'ت', L: 'خ'};
+function teamBox(t, comp) {
+  if (!t) return '<div></div>';
+  const lgName = t.lg && D.leagues[t.lg] ? D.leagues[t.lg].name : '';
+  const cup = t.lg && t.lg !== comp;
+  const rank = t.rank ? `<span dir="rtl">${cup ? esc(lgName) + ': ' : ''}المركز ${L(t.rank)} من ${L(t.n)} · ${L(t.pts)} نقطة · لعب ${L(t.pl)}</span>` : (lgName ? `<span dir="rtl">${esc(lgName)}: الترتيب مش متاح</span>` : '');
+  const fm = t.form.length ? `<div class="fm" aria-label="آخر ${t.form.length} نتايج">${t.form.map(m => `<i class="${m.r}" title="${esc(m.s + (m.h ? ' ضد ' : ' عند ') + m.o + ' (' + m.d + ')')}">${FL[m.r]}</i>`).join('')}</div>` : '';
+  return `<div>${rank}${fm}</div>`;
+}
 function card(f, showDate) {
   const [h, d, a] = f.p.map(pct);
   const strong = f.conf >= state.thr - 1e-9 && state.tab === 'high' || (state.tab === 'all' && f.conf >= D.threshold - 1e-9);
+  const kc = (k, v) => `<span class="kc"><span class="k">${k}</span> <b>${L(v)}</b></span>`;
+  const chips = kc('النتيجة', f.goals.score[0] + '-' + f.goals.score[1]) + kc('أهداف', f.goals.point.mode) +
+    (f.corners ? kc('ركنيات', f.corners.point.mode) : '') + (f.yellow ? kc('إنذارات', f.yellow.point.mode) : '');
+  const tag = strong ? (tested(f) ? '<span class="tag">ثقة عالية</span>' : '<span class="tag no">ثقة عالية (مسابقة مش مختبرة)</span>') : '';
+  const mk = f.mk ? `<div class="mk">السوق (أسعار المراهنات بعد شيل الهامش): صاحب الأرض ${L(pct(f.mk[0]) + '%')} · تعادل ${L(pct(f.mk[1]) + '%')} · الضيف ${L(pct(f.mk[2]) + '%')}</div>` : '';
+  const ab = f.abs ? ['h', 'a'].filter(k => f.abs[k].length).map(k => `<div class="abs">غايبين من <bdi>${esc(k === 'h' ? f.home : f.away)}</bdi> — <bdi dir="ltr">${f.abs[k].map(esc).join(', ')}</bdi></div>`).join('') : '';
   return `<article class="m">
-    <div class="meta"><span>${esc(D.leagues[f.league].name)}</span><span>${showDate ? esc(dayLabel(f.date)) : ''}</span></div>
+    <div class="mh"><span>${esc(D.leagues[f.league].name)}${showDate ? ' · ' + esc(dayLabel(f.date)) : ''}</span>${tag}</div>
     <div class="teams"><bdi>${esc(f.home)}</bdi><span class="vs">ضد</span><bdi>${esc(f.away)}</bdi></div>
+    ${f.tm ? `<div class="tf">${teamBox(f.tm.h, f.league)}${teamBox(f.tm.a, f.league)}</div>` : ''}
     <div class="bar" role="img" aria-label="فوز صاحب الأرض ${h}% تعادل ${d}% فوز الضيف ${a}%">
       <i class="h" style="width:${f.p[0] * 100}%"></i><i class="d" style="width:${f.p[1] * 100}%"></i><i class="a" style="width:${f.p[2] * 100}%"></i></div>
     <div class="nums"><span class="n">صاحب الأرض <b dir="ltr">${h}%</b></span><span class="n">تعادل <b dir="ltr">${d}%</b></span><span class="n">الضيف <b dir="ltr">${a}%</b></span></div>
-    ${f.mk ? `<div class="mk">السوق (أسعار المراهنات بعد شيل الهامش): صاحب الأرض ${L(pct(f.mk[0]) + '%')} · تعادل ${L(pct(f.mk[1]) + '%')} · الضيف ${L(pct(f.mk[2]) + '%')}</div>` : ''}
-    ${f.abs ? ['h', 'a'].filter(k => f.abs[k].length).map(k => `<div class="abs">غايبين من <bdi>${esc(k === 'h' ? f.home : f.away)}</bdi> — <bdi dir="ltr">${f.abs[k].map(esc).join(', ')}</bdi></div>`).join('') : ''}
-    <div class="pick"><span>الأرجح: <b><bdi>${esc(pickLabel(f))}</bdi></b> ${L(pct(f.conf) + '%')}</span><button class="share" data-share="${esc(f.home + ' ضد ' + f.away + ': ' + pickLabel(f) + ' ' + pct(f.conf) + '%')}">نسخ</button>${strong ? (tested(f) ? '<span class="tag">ثقة عالية</span>' : '<span class="tag no">ثقة عالية (بس النسبة التاريخية للمسابقة دي أقل من 75% أو مش مختبرة)</span>') : ''}</div>
-    <div class="ex">${keyNumbers(f)}${extras(f)}</div>
+    <div class="pick"><span>الأرجح: <b><bdi>${esc(pickLabel(f))}</bdi></b> ${L(pct(f.conf) + '%')}</span><button class="share" data-share="${esc(f.home + ' ضد ' + f.away + ': ' + pickLabel(f) + ' ' + pct(f.conf) + '%')}">نسخ</button></div>
+    <div class="chips" aria-label="الأرقام الأرجح">${chips}</div>
+    <details class="dt"><summary>تفاصيل أكتر</summary>${mk}${ab}<div class="ex">${keyNumbers(f)}${extras(f)}</div></details>
   </article>`;
 }
 
@@ -1793,6 +1829,11 @@ function init() {
   if (nodata.length) {
     $('#warnings').innerHTML += `<div class="strip warn">مفيش ماتشات جاية متاحة دلوقتي لـ: ${nodata.map(l => '<bdi>' + esc(l.name) + '</bdi>').join('، ')} (يا إما مفيش ماتشات في الفترة دي، يا إما المصدر ماوصلش لها).</div>`;
   }
+  const wbox = $('#warnings');
+  if (wbox.children.length) {
+    const n = wbox.children.length;
+    wbox.innerHTML = `<details class="strip warn"><summary>تنبيهات عن البيانات (${L(n)})</summary>${wbox.innerHTML.split('class="strip warn"').join('class="wi"')}</details>`;
+  }
   const lg = ['<button class="chip" data-league="ALL" aria-pressed="true">كل الدوريات</button>']
     .concat(Object.keys(D.leagues).filter(k => D.leagues[k].n_fix > 0).map(k => `<button class="chip" data-league="${esc(k)}" aria-pressed="false">${esc(D.leagues[k].name)}</button>`));
   $('#leagues').innerHTML = lg.join('');
@@ -1808,7 +1849,7 @@ function init() {
   };
   $('#q').oninput = e => { state.q = e.target.value; render(); };
   $('#thr').onchange = e => { state.thr = parseFloat(e.target.value); render(); };
-  $('#foot').textContent = 'دي تقديرات إحصائية من نموذج مبني على نتايج الماتشات السابقة (فوز/تعادل/خسارة) مع xG وغيابات اللاعبين للدوري الإنجليزي. الأهداف والركنيات والإنذارات تقديرات إحصائية عن متوسطات الفرق، وبتتغير كتير من ماتش للتاني، فاعتبرها مؤشر مش توقع دقيق. مش ضمان، ومش نصيحة مراهنة. راجع أخبار الفريق والتشكيل قبل الماتش.';
+  $('#foot').textContent = 'دي تقديرات إحصائية من نموذج مبني على نتايج الماتشات السابقة (فوز/تعادل/خسارة) مع xG وغيابات اللاعبين للدوري الإنجليزي. ف=فوز، ت=تعادل، خ=خسارة (آخر 5 نتايج بالترتيب من الأقدم للأحدث). الترتيب محسوب من النتايج المتاحة، فلو فيه ماتشات ناقصة ممكن يختلف عن الجدول الرسمي. الأهداف والركنيات والإنذارات تقديرات إحصائية عن متوسطات الفرق، وبتتغير كتير من ماتش للتاني، فاعتبرها مؤشر مش توقع دقيق. مش ضمان، ومش نصيحة مراهنة. راجع أخبار الفريق والتشكيل قبل الماتش.';
   render();
 }
 init();
@@ -1840,6 +1881,41 @@ def _fixture_pool(matches, fixtures, start, end):
         played.setdefault((r.league, r.home, r.away), []).append(r.date)
     ok = [not any(abs((r.date - d).days) <= 3 for d in played.get((r.league, r.home, r.away), [])) for r in fx.itertuples()]
     return fx[ok]
+
+
+def _season_start(last):
+    y = last.year if last.month >= 7 else last.year - 1
+    return pd.Timestamp(year=y, month=7, day=1)
+
+
+def _standings(matches, lg):
+    """{team: (rank, played, points)} for the current season of a domestic league, from the results we have."""
+    d = matches[matches.league == lg]
+    if not len(d):
+        return {}
+    d = d[d.date >= _season_start(d.date.max())]
+    t = {}
+    for r in d.itertuples():
+        for team, gf, ga in ((r.home, r.hg, r.ag), (r.away, r.ag, r.hg)):
+            x = t.setdefault(team, [0, 0, 0, 0])      # played, points, gd, gf
+            x[0] += 1
+            x[1] += 3 if gf > ga else 1 if gf == ga else 0
+            x[2] += gf - ga
+            x[3] += gf
+    order = sorted(t, key=lambda k: (-t[k][1], -t[k][2], -t[k][3], k))
+    return {k: (i + 1, t[k][0], t[k][1]) for i, k in enumerate(order)}
+
+
+def _team_form(matches, team, today, n=5):
+    """Last n results (any competition) of a team, oldest first."""
+    d = matches[((matches.home == team) | (matches.away == team)) & (matches.date <= today)].sort_values("date").tail(n)
+    out = []
+    for r in d.itertuples():
+        home = r.home == team
+        gf, ga = (r.hg, r.ag) if home else (r.ag, r.hg)
+        out.append({"r": "W" if gf > ga else "D" if gf == ga else "L", "s": f"{int(gf)}-{int(ga)}",
+                    "o": r.away if home else r.home, "h": bool(home), "d": str(r.date.date()), "lg": r.league})
+    return out
 
 
 def _load_odds(data_dir):
@@ -1880,6 +1956,17 @@ def cmd_site(a):
     for t, w in inj_w.items():
         fa[t] = fa.get(t, 0.0) + w
     odds = _load_odds(a.data)
+    tables = {lg: _standings(matches, lg) for lg in set(team_league.values())}
+    form_cache = {}
+
+    def team_info(team):
+        if team not in form_cache:
+            lg = team_league.get(team)
+            st = tables.get(lg, {}).get(team) if lg else None
+            form_cache[team] = {"lg": lg, "rank": st[0] if st else None, "pl": st[1] if st else None,
+                                "pts": st[2] if st else None, "n": len(tables.get(lg, {})) if lg else 0,
+                                "form": _team_form(matches, team, start)}
+        return form_cache[team]
     eng = Engine(matches, load_stats(a.data))
     fx = _fixture_pool(matches, fixtures, start, end)
     rows, counts = [], {}
@@ -1898,6 +1985,7 @@ def cmd_site(a):
                          "o15": round(g["over_1.5"], 3), "o25": round(g["over_2.5"], 3), "o35": round(g["over_3.5"], 3),
                          "btts": round(g["btts"], 3), "point": g["point"], "score": g["score"]},
                "corners": o["corners"], "yellow": o["yellow"]}
+        row["tm"] = {"h": team_info(r.home), "a": team_info(r.away)}
         mk = _market_for(odds, r.league, r.home, r.away, r.date)
         if mk:
             row["mk"] = mk
