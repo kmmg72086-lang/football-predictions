@@ -688,6 +688,21 @@ def parse_espn_events(payload, league):
     return res, fix
 
 
+def parse_espn_logos(payload):
+    """-> list of (team name, logo url) from the competitors of every event."""
+    out = []
+    for ev in payload.get("events", []) or []:
+        try:
+            for c in ev["competitions"][0]["competitors"]:
+                t = c["team"]
+                url = t.get("logo") or ((t.get("logos") or [{}])[0].get("href"))
+                if url and str(url).startswith("http"):
+                    out.append((t["displayName"], str(url).replace("http://", "https://", 1)))
+        except (KeyError, IndexError, TypeError, AttributeError):
+            continue
+    return out
+
+
 def _dec(v):
     """American moneyline (-150, +250, 'EVEN') or decimal odds -> decimal odds, else None."""
     try:
@@ -777,7 +792,7 @@ def _window(slug, a, b):
 
 
 def fetch_competition(slug, league, start, end, step_days=60):
-    res, fix, odds = [], [], []
+    res, fix, odds, logos = [], [], [], []
     cur, end = pd.Timestamp(start), pd.Timestamp(end)
     while cur <= end:
         nxt = min(cur + pd.Timedelta(days=step_days), end)
@@ -786,8 +801,9 @@ def fetch_competition(slug, league, start, end, step_days=60):
         res += r
         fix += f
         odds += parse_espn_odds(payload, league)
+        logos += parse_espn_logos(payload)
         cur = nxt + pd.Timedelta(days=1)
-    return res, fix, odds
+    return res, fix, odds, logos
 
 
 def canon_names(df, league, matches, known_all):
@@ -810,7 +826,7 @@ def canon_names(df, league, matches, known_all):
 def cmd_espn_fetch(data_dir, matches, back_days=45, ahead_days=35, saudi_from="2023-08-01"):
     today = pd.Timestamp.today().normalize()
     known_all = set(matches.home) | set(matches.away)
-    resf, fixf, oddf, report = [], [], [], []
+    resf, fixf, oddf, logof, report = [], [], [], [], []
     old_path = os.path.join(data_dir, "espn_results.csv")
     old = pd.read_csv(old_path, parse_dates=["date"]) if os.path.exists(old_path) else pd.DataFrame()
     failed_in_a_row = 0
@@ -823,7 +839,7 @@ def cmd_espn_fetch(data_dir, matches, back_days=45, ahead_days=35, saudi_from="2
         if lg == "SaudiPL" and not have_hist:
             start = pd.Timestamp(saudi_from)          # one-off history to rate the teams
         try:
-            r, f, o = fetch_competition(slug, lg, start, today + pd.Timedelta(days=ahead_days))
+            r, f, o, lo = fetch_competition(slug, lg, start, today + pd.Timedelta(days=ahead_days))
         except Exception as e:
             report.append((lg, "FAILED", f"{type(e).__name__}: {e}"))
             failed_in_a_row += 1
@@ -834,6 +850,9 @@ def cmd_espn_fetch(data_dir, matches, back_days=45, ahead_days=35, saudi_from="2
         rd["league"], fd["league"] = lg, lg
         od = canon_names(pd.DataFrame(o, columns=["date", "home", "away", "ph", "pd", "pa"]), lg, matches, known_all)
         od["league"] = lg
+        lg_df = canon_names(pd.DataFrame({"home": [x[0] for x in lo], "away": [x[0] for x in lo], "url": [x[1] for x in lo]}),
+                            lg, matches, known_all)
+        logof.append(pd.DataFrame({"team": lg_df.home, "url": lg_df.url}))
         resf.append(rd)
         fixf.append(fd)
         oddf.append(od)
@@ -849,6 +868,10 @@ def cmd_espn_fetch(data_dir, matches, back_days=45, ahead_days=35, saudi_from="2
         os.path.join(data_dir, "espn_fixtures.csv"), index=False)
     pd.concat(oddf, ignore_index=True).drop_duplicates(["league", "home", "away", "date"]).to_csv(
         os.path.join(data_dir, "espn_odds.csv"), index=False)
+    if logof:
+        lp = os.path.join(data_dir, "espn_logos.csv")
+        lg_all = pd.concat(([pd.read_csv(lp)] if os.path.exists(lp) else []) + logof, ignore_index=True)
+        lg_all.dropna().drop_duplicates("team", keep="last").to_csv(lp, index=False)
     return report
 
 
@@ -1622,6 +1645,10 @@ details.warn>summary{cursor:pointer;font-weight:700}
 .gtab td,.gtab th{padding:3px 6px;text-align:right;border-bottom:1px solid var(--line)}
 .pick{margin-top:8px;font-size:.92rem;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .tag{background:var(--okbg);color:var(--ok);border-radius:999px;padding:1px 10px;font-size:.78rem;font-weight:700}
+.tn{display:inline-flex;align-items:center;gap:7px;min-width:0}
+.lg{width:26px;height:26px;flex:none;object-fit:contain}
+.lg.ph{display:inline-grid;place-items:center;border-radius:50%;background:var(--line,#ddd);color:var(--muted);font-size:.62rem;font-weight:700}
+.lg.ph.hid{display:none}
 .tf{display:flex;direction:ltr;justify-content:space-between;gap:10px;margin:-2px 0 8px;font-size:.76rem;color:var(--muted)}
 .tf>div{display:flex;flex-direction:column;gap:3px;min-width:0}
 .tf>div:last-child{align-items:flex-end}
@@ -1708,6 +1735,13 @@ function extras(f) {
                 : '<div><span class="k">الإنذارات</span><span class="na">مفيش بيانات للمسابقة دي</span></div>';
   return h;
 }
+function tname(n) {
+  const u = D.logos && D.logos[n];
+  const ini = esc(Array.from(n.replace(/[^\p{L}\s]/gu, '').trim()).slice(0, 2).join('').toUpperCase());
+  const badge = `<span class="lg ph" aria-hidden="true">${ini}</span>`;
+  const img = u ? `<img class="lg" src="${esc(u)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.classList.remove('hid')">` : '';
+  return `<span class="tn">${u ? img + badge.replace('lg ph', 'lg ph hid') : badge}<bdi>${esc(n)}</bdi></span>`;
+}
 const FL = {W: 'ف', D: 'ت', L: 'خ'};
 function teamBox(t, comp) {
   if (!t) return '<div></div>';
@@ -1728,7 +1762,7 @@ function card(f, showDate) {
   const ab = f.abs ? ['h', 'a'].filter(k => f.abs[k].length).map(k => `<div class="abs">غايبين من <bdi>${esc(k === 'h' ? f.home : f.away)}</bdi> — <bdi dir="ltr">${f.abs[k].map(esc).join(', ')}</bdi></div>`).join('') : '';
   return `<article class="m">
     <div class="mh"><span>${esc(D.leagues[f.league].name)}${showDate ? ' · ' + esc(dayLabel(f.date)) : ''}</span>${tag}</div>
-    <div class="teams"><bdi>${esc(f.home)}</bdi><span class="vs">ضد</span><bdi>${esc(f.away)}</bdi></div>
+    <div class="teams">${tname(f.home)}<span class="vs">ضد</span>${tname(f.away)}</div>
     ${f.tm ? `<div class="tf">${teamBox(f.tm.h, f.league)}${teamBox(f.tm.a, f.league)}</div>` : ''}
     <div class="bar" role="img" aria-label="فوز صاحب الأرض ${h}% تعادل ${d}% فوز الضيف ${a}%">
       <i class="h" style="width:${f.p[0] * 100}%"></i><i class="d" style="width:${f.p[1] * 100}%"></i><i class="a" style="width:${f.p[2] * 100}%"></i></div>
@@ -1956,6 +1990,14 @@ def cmd_site(a):
     for t, w in inj_w.items():
         fa[t] = fa.get(t, 0.0) + w
     odds = _load_odds(a.data)
+    logo_all = {}
+    lp = os.path.join(a.data, "espn_logos.csv")
+    if os.path.exists(lp):
+        try:
+            ld = pd.read_csv(lp).dropna()
+            logo_all = dict(zip(ld.team, ld.url))
+        except Exception:
+            logo_all = {}
     tables = {lg: _standings(matches, lg) for lg in set(team_league.values())}
     form_cache = {}
 
@@ -1994,6 +2036,8 @@ def cmd_site(a):
         rows.append(row)
         counts[r.league] = counts.get(r.league, 0) + 1
     rows.sort(key=lambda x: (x["date"], x["league"], x["home"]))
+    used = {t for r in rows for t in (r["home"], r["away"])}
+    logos = {t: logo_all[t] for t in used if t in logo_all}
     leagues = {}
     for lg, (en, ar, grp) in COMPS.items():
         last = matches[matches.league == lg].date.max() if (matches.league == lg).any() else None
@@ -2008,7 +2052,7 @@ def cmd_site(a):
     record = log_stats(log, {lg: v[2] for lg, v in COMPS.items()}, float(a.threshold))
     payload = {"generated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "from": str(start.date()), "to": str(end.date()),
                "threshold": float(a.threshold), "leagues": leagues, "stats": stats, "record": record,
-               "injuries": bool(inj_who), "market": any("mk" in r for r in rows), "fixtures": rows}
+               "logos": logos, "injuries": bool(inj_who), "market": any("mk" in r for r in rows), "fixtures": rows}
     blob = json.dumps(payload, ensure_ascii=False, default=float).replace("</", "<\\/")
     out = a.out
     with open(out, "w", encoding="utf-8") as fh:
