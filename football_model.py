@@ -1655,7 +1655,11 @@ details.warn>summary{cursor:pointer;font-weight:700}
 .fm{display:flex;gap:3px}
 .fm i{font-style:normal;width:1.35rem;height:1.35rem;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;font-size:.7rem;font-weight:700;color:#fff}
 .fm .W{background:var(--ok)}.fm .D{background:var(--draw)}.fm .L{background:var(--away)}
-.mk{margin-top:6px;font-size:.8rem;color:var(--muted)}
+.mkr{margin-top:10px;padding-top:8px;border-top:1px dashed var(--line)}
+.mkh{font-size:.76rem;color:var(--muted);margin:6px 0 4px}
+.mkh.na{font-style:italic;margin-top:10px}
+.bar.sm{height:6px;opacity:.8}
+.dl{display:block;font-size:.7rem;color:var(--muted)}
 .abs{margin-top:4px;font-size:.8rem;color:var(--warn)}
 .share{border:1px solid var(--line);background:var(--chip);border-radius:8px;padding:2px 10px;font-size:.78rem;cursor:pointer;margin-inline-start:auto}
 .rec{display:grid;gap:6px;font-size:.9rem}
@@ -1672,8 +1676,8 @@ details.warn>summary{cursor:pointer;font-weight:700}
   <p class="sub" id="sub"></p>
   <div id="warnings"></div>
   <div class="tabs" role="group" aria-label="نوع العرض">
-    <button class="tab" data-tab="all" aria-pressed="true">كل الماتشات</button>
-    <button class="tab" data-tab="high" aria-pressed="false">ثقة عالية فقط</button>
+    <button class="tab" data-tab="all" aria-pressed="true">الماتشات</button>
+    <button class="tab" data-tab="high" aria-pressed="false">المضمونة فقط</button>
     <button class="tab" data-tab="rec" aria-pressed="false">سجل التوقعات</button>
   </div>
   <div class="strip" id="stats" hidden></div>
@@ -1698,6 +1702,7 @@ const L = t => `<bdi dir="ltr">${t}</bdi>`;
 const shortFmt = new Intl.DateTimeFormat('ar-EG-u-nu-latn', {day: 'numeric', month: 'long'});
 const shortDate = d => shortFmt.format(new Date(d + 'T12:00:00'));
 const stampFmt = new Intl.DateTimeFormat('ar-EG-u-nu-latn', {day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit'});
+const MIN_SHOW = 0.50;   // matches whose top outcome is below this are too close to call and are not shown
 const state = {tab: 'all', league: 'ALL', q: '', thr: D.threshold, day: 'ALL', sort: 'time'};
 const isoDay = off => { const d = new Date(); d.setDate(d.getDate() + off); return d.toLocaleDateString('en-CA'); };
 const fmt = new Intl.DateTimeFormat('ar-EG-u-nu-latn', {weekday: 'long', day: 'numeric', month: 'long'});
@@ -1706,7 +1711,7 @@ const pickLabel = f => f.pick === 0 ? 'فوز ' + f.home : f.pick === 2 ? 'فو�
 
 function visible() {
   const q = state.q.trim().toLowerCase();
-  let rows = D.fixtures.filter(f =>
+  let rows = D.fixtures.filter(f => f.conf >= MIN_SHOW - 1e-9 &&
     (state.league === 'ALL' || f.league === state.league) &&
     (!q || (f.home + ' ' + f.away).toLowerCase().includes(q)) &&
     (state.day === 'ALL' || f.date === isoDay(state.day === 'today' ? 0 : 1)));
@@ -1751,6 +1756,10 @@ function teamBox(t, comp) {
   const fm = t.form.length ? `<div class="fm" aria-label="آخر ${t.form.length} نتايج">${t.form.map(m => `<i class="${m.r}" title="${esc(m.s + (m.h ? ' ضد ' : ' عند ') + m.o + ' (' + m.d + ')')}">${FL[m.r]}</i>`).join('')}</div>` : '';
   return `<div>${rank}${fm}</div>`;
 }
+function dlt(m, k) {
+  const d = Math.round((m - k) * 100);
+  return d === 0 ? '' : `<small class="dl" title="فرق النموذج عن السوق">نموذجي <bdi dir="ltr">${d > 0 ? '+' : '-'}${Math.abs(d)}</bdi></small>`;
+}
 function card(f, showDate) {
   const [h, d, a] = f.p.map(pct);
   const strong = f.conf >= state.thr - 1e-9 && state.tab === 'high' || (state.tab === 'all' && f.conf >= D.threshold - 1e-9);
@@ -1758,7 +1767,12 @@ function card(f, showDate) {
   const chips = kc('النتيجة', f.goals.score[0] + '-' + f.goals.score[1]) + kc('أهداف', f.goals.point.mode) +
     (f.corners ? kc('ركنيات', f.corners.point.mode) : '') + (f.yellow ? kc('إنذارات', f.yellow.point.mode) : '');
   const tag = strong ? (tested(f) ? '<span class="tag">ثقة عالية</span>' : '<span class="tag no">ثقة عالية (مسابقة مش مختبرة)</span>') : '';
-  const mk = f.mk ? `<div class="mk">السوق (أسعار المراهنات بعد شيل الهامش): صاحب الأرض ${L(pct(f.mk[0]) + '%')} · تعادل ${L(pct(f.mk[1]) + '%')} · الضيف ${L(pct(f.mk[2]) + '%')}</div>` : '';
+  const mk = f.mk ? `<div class="mkr" aria-label="نسب السوق">
+      <div class="mkh">نسب السوق (بعد شيل هامش المراهنات)</div>
+      <div class="bar sm" role="img" aria-label="السوق: صاحب الأرض ${pct(f.mk[0])}% تعادل ${pct(f.mk[1])}% الضيف ${pct(f.mk[2])}%">
+        <i class="h" style="width:${f.mk[0] * 100}%"></i><i class="d" style="width:${f.mk[1] * 100}%"></i><i class="a" style="width:${f.mk[2] * 100}%"></i></div>
+      <div class="nums"><span class="n">صاحب الأرض <b dir="ltr">${pct(f.mk[0])}%</b>${dlt(f.p[0], f.mk[0])}</span><span class="n">تعادل <b dir="ltr">${pct(f.mk[1])}%</b>${dlt(f.p[1], f.mk[1])}</span><span class="n">الضيف <b dir="ltr">${pct(f.mk[2])}%</b>${dlt(f.p[2], f.mk[2])}</span></div>
+    </div>` : '<div class="mkh na">نسب السوق: مش متاحة للماتش ده</div>';
   const ab = f.abs ? ['h', 'a'].filter(k => f.abs[k].length).map(k => `<div class="abs">غايبين من <bdi>${esc(k === 'h' ? f.home : f.away)}</bdi> — <bdi dir="ltr">${f.abs[k].map(esc).join(', ')}</bdi></div>`).join('') : '';
   return `<article class="m">
     <div class="mh"><span>${esc(D.leagues[f.league].name)}${showDate ? ' · ' + esc(dayLabel(f.date)) : ''}</span>${tag}</div>
@@ -1767,9 +1781,10 @@ function card(f, showDate) {
     <div class="bar" role="img" aria-label="فوز صاحب الأرض ${h}% تعادل ${d}% فوز الضيف ${a}%">
       <i class="h" style="width:${f.p[0] * 100}%"></i><i class="d" style="width:${f.p[1] * 100}%"></i><i class="a" style="width:${f.p[2] * 100}%"></i></div>
     <div class="nums"><span class="n">صاحب الأرض <b dir="ltr">${h}%</b></span><span class="n">تعادل <b dir="ltr">${d}%</b></span><span class="n">الضيف <b dir="ltr">${a}%</b></span></div>
+    ${mk}
     <div class="pick"><span>الأرجح: <b><bdi>${esc(pickLabel(f))}</bdi></b> ${L(pct(f.conf) + '%')}</span><button class="share" data-share="${esc(f.home + ' ضد ' + f.away + ': ' + pickLabel(f) + ' ' + pct(f.conf) + '%')}">نسخ</button></div>
     <div class="chips" aria-label="الأرقام الأرجح">${chips}</div>
-    <details class="dt"><summary>تفاصيل أكتر</summary>${mk}${ab}<div class="ex">${keyNumbers(f)}${extras(f)}</div></details>
+    <details class="dt"><summary>تفاصيل أكتر</summary>${ab}<div class="ex">${keyNumbers(f)}${extras(f)}</div></details>
   </article>`;
 }
 
@@ -1840,7 +1855,7 @@ function render() {
     const hidden = D.fixtures.filter(f => f.conf >= state.thr - 1e-9 && !tested(f, state.thr)).length;
     strip.innerHTML = D.stats
       ? `نسبة صحة التوقعات اللي ثقتها <b>${L(pct(state.thr) + '%')}</b> أو أكتر، مقاسة على ماتشات النموذج ماشافهاش قبل التوقع:<table class="gtab"><tr><th>المسابقات</th><th>كانت صح</th><th>المدى المحتمل</th><th>عدد الماتشات</th></tr>${t}</table>
-         دي نسب تاريخية مش ضمان لأي ماتش بعينه. ثقة عالية مش معناها ربح، لأن أسعار الماتشات دي عند شركات المراهنات قصيرة أصلًا.${hidden ? ` ${L(hidden)} ماتش بثقة عالية في مسابقات نسبتها التاريخية أقل من 75% (أو لسه مش مختبرة) اتشالوا من القايمة دي (بتظهر في "كل الماتشات").` : ''}`
+         دي نسب تاريخية مش ضمان لأي ماتش بعينه. ثقة عالية مش معناها ربح، لأن أسعار الماتشات دي عند شركات المراهنات قصيرة أصلًا.${hidden ? ` ${L(hidden)} ماتش بثقة عالية في مسابقات نسبتها التاريخية أقل من 75% (أو لسه مش مختبرة) اتشالوا من تبويب المضمونة (بتظهر في تبويب الماتشات).` : ''}`
       : 'شغّل أمر backtest مرة واحدة عشان تظهر هنا نسبة نجاح التوقعات دي تاريخيًا.';
   } else {
     strip.hidden = true;
@@ -1851,8 +1866,9 @@ function render() {
 }
 
 function init() {
-  const total = D.fixtures.length, strong = D.fixtures.filter(f => f.conf >= D.threshold - 1e-9).length;
-  $('#sub').innerHTML = `اتحدّث ${stampFmt.format(new Date(D.generated))} · ${total} ماتش من ${shortDate(D.from)} لـ ${shortDate(D.to)} · ${strong} منهم بثقة ${L(pct(D.threshold) + '%')} أو أكتر`;
+  const shown = D.fixtures.filter(f => f.conf >= MIN_SHOW - 1e-9).length;
+  const sure = D.fixtures.filter(f => f.conf >= D.threshold - 1e-9 && tested(f, D.threshold)).length;
+  $('#sub').innerHTML = `اتحدّث ${stampFmt.format(new Date(D.generated))} · ${L(shown)} ماتش من ${shortDate(D.from)} لـ ${shortDate(D.to)} (اتشال ${L(D.fixtures.length - shown)} ماتش نتيجته مش واضحة، أرجح نتيجة فيه أقل من ${L(pct(MIN_SHOW) + '%')}) · ${L(sure)} منهم مضمون`;
   const stale = Object.values(D.leagues).filter(l => l.n_fix > 0 && l.age > (l.cup ? 40 : 14));
   const nodata = Object.values(D.leagues).filter(l => l.n_fix === 0);
   if (stale.length) {
@@ -1869,7 +1885,7 @@ function init() {
     wbox.innerHTML = `<details class="strip warn"><summary>تنبيهات عن البيانات (${L(n)})</summary>${wbox.innerHTML.split('class="strip warn"').join('class="wi"')}</details>`;
   }
   const lg = ['<button class="chip" data-league="ALL" aria-pressed="true">كل الدوريات</button>']
-    .concat(Object.keys(D.leagues).filter(k => D.leagues[k].n_fix > 0).map(k => `<button class="chip" data-league="${esc(k)}" aria-pressed="false">${esc(D.leagues[k].name)}</button>`));
+    .concat(Object.keys(D.leagues).filter(k => D.fixtures.some(f => f.league === k && f.conf >= MIN_SHOW - 1e-9)).map(k => `<button class="chip" data-league="${esc(k)}" aria-pressed="false">${esc(D.leagues[k].name)}</button>`));
   $('#leagues').innerHTML = lg.join('');
   $('#thr').innerHTML = [0.60, 0.65, 0.70, 0.75, 0.80].map(t => `<option value="${t}"${Math.abs(t - D.threshold) < 1e-9 ? ' selected' : ''}>${pct(t)}%</option>`).join('');
   document.querySelectorAll('.tab').forEach(b => b.onclick = () => { state.tab = b.dataset.tab; render(); });
