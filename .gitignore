@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+football_data/
+public/
+predictions.html
+predictions.json
+predictions_log.csv
+.DS_Store

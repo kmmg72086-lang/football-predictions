@@ -1586,7 +1586,7 @@ HTML_TEMPLATE = r'''<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>توقعات الماتشات</title>
+<title>منصة تحليل كرة القدم | توقعات وإحصائيات</title>
 <style>
 :root{--bg:#f4f6f9;--card:#ffffff;--ink:#131923;--muted:#566173;--line:#dfe4ec;--home:#1f5fd0;--draw:#8d97a8;--away:#d4561f;--ok:#14733f;--okbg:#e3f4ea;--warn:#8a5a00;--warnbg:#fff3d6;--chip:#eaeef5;--accent:#131923}
 @media (prefers-color-scheme:dark){:root{--bg:#0e1218;--card:#161b24;--ink:#e9edf3;--muted:#9ba6b6;--line:#262e3b;--home:#6ea4ff;--draw:#7a8496;--away:#ff9362;--ok:#58cc8c;--okbg:#14301f;--warn:#e8bd5a;--warnbg:#33290f;--chip:#212937;--accent:#e9edf3}}
@@ -1672,12 +1672,12 @@ details.warn>summary{cursor:pointer;font-weight:700}
 </head>
 <body>
 <div class="wrap">
-  <h1>توقعات الماتشات</h1>
+  <h1>منصة تحليل كرة القدم</h1>
   <p class="sub" id="sub"></p>
   <div id="warnings"></div>
   <div class="tabs" role="group" aria-label="نوع العرض">
     <button class="tab" data-tab="all" aria-pressed="true">الماتشات</button>
-    <button class="tab" data-tab="high" aria-pressed="false">المضمونة فقط</button>
+    <button class="tab" data-tab="high" aria-pressed="false">مرتفعة الثقة</button>
     <button class="tab" data-tab="rec" aria-pressed="false">سجل التوقعات</button>
   </div>
   <div class="strip" id="stats" hidden></div>
@@ -1855,7 +1855,7 @@ function render() {
     const hidden = D.fixtures.filter(f => f.conf >= state.thr - 1e-9 && !tested(f, state.thr)).length;
     strip.innerHTML = D.stats
       ? `نسبة صحة التوقعات اللي ثقتها <b>${L(pct(state.thr) + '%')}</b> أو أكتر، مقاسة على ماتشات النموذج ماشافهاش قبل التوقع:<table class="gtab"><tr><th>المسابقات</th><th>كانت صح</th><th>المدى المحتمل</th><th>عدد الماتشات</th></tr>${t}</table>
-         دي نسب تاريخية مش ضمان لأي ماتش بعينه. ثقة عالية مش معناها ربح، لأن أسعار الماتشات دي عند شركات المراهنات قصيرة أصلًا.${hidden ? ` ${L(hidden)} ماتش بثقة عالية في مسابقات نسبتها التاريخية أقل من 75% (أو لسه مش مختبرة) اتشالوا من تبويب المضمونة (بتظهر في تبويب الماتشات).` : ''}`
+         دي نسب تاريخية مش ضمان لأي ماتش بعينه. ثقة عالية مش معناها ربح، لأن أسعار الماتشات دي عند شركات المراهنات قصيرة أصلًا.${hidden ? ` ${L(hidden)} ماتش بثقة عالية في مسابقات نسبتها التاريخية أقل من 75% (أو لسه مش مختبرة) اتشالوا من تبويب مرتفعة الثقة (بتظهر في تبويب الماتشات).` : ''}`
       : 'شغّل أمر backtest مرة واحدة عشان تظهر هنا نسبة نجاح التوقعات دي تاريخيًا.';
   } else {
     strip.hidden = true;
@@ -1868,7 +1868,7 @@ function render() {
 function init() {
   const shown = D.fixtures.filter(f => f.conf >= MIN_SHOW - 1e-9).length;
   const sure = D.fixtures.filter(f => f.conf >= D.threshold - 1e-9 && tested(f, D.threshold)).length;
-  $('#sub').innerHTML = `اتحدّث ${stampFmt.format(new Date(D.generated))} · ${L(shown)} ماتش من ${shortDate(D.from)} لـ ${shortDate(D.to)} (اتشال ${L(D.fixtures.length - shown)} ماتش نتيجته مش واضحة، أرجح نتيجة فيه أقل من ${L(pct(MIN_SHOW) + '%')}) · ${L(sure)} منهم مضمون`;
+  $('#sub').innerHTML = `اتحدّث ${stampFmt.format(new Date(D.generated))} · ${L(shown)} ماتش من ${shortDate(D.from)} لـ ${shortDate(D.to)} (اتشال ${L(D.fixtures.length - shown)} ماتش نتيجته مش واضحة، أرجح نتيجة فيه أقل من ${L(pct(MIN_SHOW) + '%')}) · ${L(sure)} منهم مرتفع الثقة`;
   const stale = Object.values(D.leagues).filter(l => l.n_fix > 0 && l.age > (l.cup ? 40 : 14));
   const nodata = Object.values(D.leagues).filter(l => l.n_fix === 0);
   if (stale.length) {
